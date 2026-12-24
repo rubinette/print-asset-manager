@@ -326,7 +326,8 @@ fn parse_desktop_entry(id: &str, file: &Path, text: &str) -> Option<OpenerApp> {
             "Exec" => exec = Some(unescape(value)),
             "TryExec" => try_exec = Some(unescape(value)),
             "MimeType" => mime = Some(value.to_string()),
-            "Hidden" | "NoDisplay" => hidden |= value == "true",
+            // Not `NoDisplay`: that only keeps a MIME handler out of app menus.
+            "Hidden" => hidden = value == "true",
             _ => {}
         }
     }
@@ -535,8 +536,10 @@ Exec=orca-slicer --gcodeviewer %F
         let text =
             "[Desktop Entry]\nType=Application\nName=Text\nExec=ed %f\nMimeType=text/plain;\n";
         assert!(parse_desktop_entry("t.desktop", Path::new("t"), text).is_none());
-        let hidden = "[Desktop Entry]\nType=Application\nName=S\nExec=s %f\nMimeType=model/stl;\nNoDisplay=true\n";
+        let hidden = "[Desktop Entry]\nType=Application\nName=S\nExec=s %f\nMimeType=model/stl;\nHidden=true\n";
         assert!(parse_desktop_entry("s.desktop", Path::new("s"), hidden).is_none());
+        let no_display = "[Desktop Entry]\nType=Application\nName=S\nExec=s %f\nMimeType=model/stl;\nNoDisplay=true\n";
+        assert!(parse_desktop_entry("s.desktop", Path::new("s"), no_display).is_some());
         let missing = "[Desktop Entry]\nType=Application\nName=S\nExec=s %f\nTryExec=/no/such/slicer\nMimeType=model/stl;\n";
         assert!(parse_desktop_entry("s.desktop", Path::new("s"), missing).is_none());
         let stl_only =
