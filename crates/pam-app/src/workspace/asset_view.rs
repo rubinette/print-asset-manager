@@ -19,11 +19,12 @@ use crate::{SelectAll, SelectDown, SelectLeft, SelectRight, SelectUp};
 
 use super::format::{format_date, group_digits};
 use super::inspector::INSPECTOR_WIDTH;
+use super::open_with::{open_with_submenu, OpenTarget};
 use super::print_status::{status_badge, status_icon, status_key};
 use super::selection::Step;
 use super::sidebar::SIDEBAR_WIDTH;
 use super::toolbar::sort_is_ascending;
-use super::{open_model, reveal_model, Workspace, ASSET_VIEW_CONTEXT};
+use super::{reveal_model, Workspace, ASSET_VIEW_CONTEXT};
 
 /// Horizontal padding of the grid on each side, and the gap between cards.
 const GRID_PADDING: f32 = 12.0;
@@ -214,7 +215,6 @@ fn asset_interactions(
     workspace: WeakEntity<Workspace>,
 ) -> impl IntoElement {
     let id = asset.id;
-    let model = (asset.root_path.clone(), asset.rel_path.clone());
     let on_right = workspace.clone();
     let on_click = workspace.clone();
     el.on_mouse_down(MouseButton::Right, move |_, window, cx| {
@@ -242,20 +242,20 @@ fn asset_interactions(
         });
     })
     .context_menu(move |menu, window, cx| {
-        let (targets, all_favorite) = workspace
-            .upgrade()
-            .map(|w| {
-                let this = w.read(cx);
-                let targets = this.targets_for(id);
-                let all_favorite = this.all_favorite(&targets);
-                (targets, all_favorite)
-            })
-            .unwrap_or_else(|| (vec![id], false));
+        let Some((targets, all_favorite, open)) = workspace.upgrade().and_then(|w| {
+            let this = w.read(cx);
+            let open = this.open_target(this.assets.iter().find(|a| a.id == id)?);
+            let targets = this.targets_for(id);
+            let all_favorite = this.all_favorite(&targets);
+            Some((targets, all_favorite, open))
+        }) else {
+            return menu;
+        };
         asset_menu(
             menu,
             targets,
             all_favorite,
-            model.clone(),
+            open,
             workspace.clone(),
             window,
             cx,
@@ -270,13 +270,14 @@ fn asset_menu(
     menu: PopupMenu,
     targets: Vec<i64>,
     all_favorite: bool,
-    (root, rel): (std::path::PathBuf, String),
+    open: OpenTarget,
     workspace: WeakEntity<Workspace>,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
+    let (root, rel) = open.model();
     let copy = root.join(&rel);
-    let (open, reveal) = ((root.clone(), rel.clone()), (root, rel));
+    let reveal = (root, rel);
     let many = targets.len() > 1;
     let trash_label = if many {
         i18n::move_n_to_trash(targets.len())
@@ -287,89 +288,92 @@ fn asset_menu(
     let status_targets = targets.clone();
     let status_workspace = workspace.clone();
     let favorite_targets = targets.clone();
-    menu.item(
-        PopupMenuItem::new(i18n::t(Key::Open))
+    let open_with = open.clone();
+    let menu = menu.item(
+        PopupMenuItem::new(open.open_label())
             .icon(IconName::ExternalLink)
-            .on_click(move |_, _, _| open_model(open.0.clone(), open.1.clone())),
-    )
-    .item(
-        PopupMenuItem::new(i18n::t(Key::RevealInFileManager))
-            .icon(IconName::FolderOpen)
-            .on_click(move |_, _, cx| reveal_model(&reveal.0, &reveal.1, cx)),
-    )
-    .item(
-        PopupMenuItem::new(i18n::t(Key::CopyPath))
-            .icon(IconName::Copy)
-            .on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(copy.display().to_string()))
-            }),
-    )
-    .separator()
-    .submenu_with_icon(
-        Some(Icon::new(Lucide::Printer)),
-        i18n::t(Key::PrintStatus),
-        window,
-        cx,
-        move |menu, _, _| {
-            let set = |status: Option<PrintStatus>| {
-                let (workspace, ids) = (status_workspace.clone(), status_targets.clone());
-                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                    let _ = workspace.update(cx, |this, cx| this.set_status(&ids, status, cx));
-                }
-            };
-            PrintStatus::ALL
-                .into_iter()
-                .fold(menu, |menu, status| {
-                    menu.item(
-                        PopupMenuItem::new(i18n::t(status_key(status)))
-                            .icon(status_icon(status))
-                            .on_click(set(Some(status))),
-                    )
-                })
-                .separator()
-                .item(PopupMenuItem::new(i18n::t(Key::ClearStatus)).on_click(set(None)))
-        },
-    )
-    .item({
-        let workspace = workspace.clone();
-        PopupMenuItem::new(i18n::t(if all_favorite {
-            Key::RemoveFromFavorites
-        } else {
-            Key::AddToFavorites
-        }))
-        .icon(Icon::new(if all_favorite {
-            Lucide::StarOff
-        } else {
-            Lucide::Star
-        }))
-        .on_click(move |_, window, cx| {
-            let _ = workspace.update(cx, |this, cx| {
-                this.toggle_favorite(&favorite_targets, window, cx)
-            });
-        })
-    })
-    .item({
-        let workspace = workspace.clone();
-        PopupMenuItem::new(i18n::t(if many {
-            Key::RegenerateThumbs
-        } else {
-            Key::RegenerateThumb
-        }))
-        .icon(IconName::RotateCw)
-        .on_click(move |_, _, cx| {
-            let _ = workspace.update(cx, |this, cx| {
-                this.regenerate_thumbs(&regenerate_targets, cx)
-            });
-        })
-    })
-    .separator()
-    .item(
-        PopupMenuItem::new(trash_label)
-            .icon(Icon::new(Lucide::Trash))
+            .on_click(move |_, _, _| open.open()),
+    );
+    open_with_submenu(menu, open_with, workspace.clone(), window, cx)
+        .item(
+            PopupMenuItem::new(i18n::t(Key::RevealInFileManager))
+                .icon(IconName::FolderOpen)
+                .on_click(move |_, _, cx| reveal_model(&reveal.0, &reveal.1, cx)),
+        )
+        .item(
+            PopupMenuItem::new(i18n::t(Key::CopyPath))
+                .icon(IconName::Copy)
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy.display().to_string()))
+                }),
+        )
+        .separator()
+        .submenu_with_icon(
+            Some(Icon::new(Lucide::Printer)),
+            i18n::t(Key::PrintStatus),
+            window,
+            cx,
+            move |menu, _, _| {
+                let set = |status: Option<PrintStatus>| {
+                    let (workspace, ids) = (status_workspace.clone(), status_targets.clone());
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        let _ = workspace.update(cx, |this, cx| this.set_status(&ids, status, cx));
+                    }
+                };
+                PrintStatus::ALL
+                    .into_iter()
+                    .fold(menu, |menu, status| {
+                        menu.item(
+                            PopupMenuItem::new(i18n::t(status_key(status)))
+                                .icon(status_icon(status))
+                                .on_click(set(Some(status))),
+                        )
+                    })
+                    .separator()
+                    .item(PopupMenuItem::new(i18n::t(Key::ClearStatus)).on_click(set(None)))
+            },
+        )
+        .item({
+            let workspace = workspace.clone();
+            PopupMenuItem::new(i18n::t(if all_favorite {
+                Key::RemoveFromFavorites
+            } else {
+                Key::AddToFavorites
+            }))
+            .icon(Icon::new(if all_favorite {
+                Lucide::StarOff
+            } else {
+                Lucide::Star
+            }))
             .on_click(move |_, window, cx| {
-                let _ = workspace.update(cx, |this, cx| this.confirm_trash(&targets, window, cx));
-            }),
-    )
+                let _ = workspace.update(cx, |this, cx| {
+                    this.toggle_favorite(&favorite_targets, window, cx)
+                });
+            })
+        })
+        .item({
+            let workspace = workspace.clone();
+            PopupMenuItem::new(i18n::t(if many {
+                Key::RegenerateThumbs
+            } else {
+                Key::RegenerateThumb
+            }))
+            .icon(IconName::RotateCw)
+            .on_click(move |_, _, cx| {
+                let _ = workspace.update(cx, |this, cx| {
+                    this.regenerate_thumbs(&regenerate_targets, cx)
+                });
+            })
+        })
+        .separator()
+        .item(
+            PopupMenuItem::new(trash_label)
+                .icon(Icon::new(Lucide::Trash))
+                .on_click(move |_, window, cx| {
+                    let _ =
+                        workspace.update(cx, |this, cx| this.confirm_trash(&targets, window, cx));
+                }),
+        )
 }
 
 /// The filled star on starred cards, list rows and the inspector button.

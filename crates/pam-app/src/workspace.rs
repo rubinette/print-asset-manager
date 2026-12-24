@@ -4,6 +4,7 @@ mod format;
 mod inspector;
 mod library;
 mod nearby;
+mod open_with;
 mod preview;
 mod print_status;
 mod removal;
@@ -21,6 +22,7 @@ use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Root, TitleBar};
 use gpui_kit::{prelude::FluentBuilder as _, Focusable as _, *};
+use pam_core::apps::OpenerApp;
 use pam_core::archive::ModelSource;
 use pam_core::catalog::{Asset, AssetQuery, AssetSort, Catalog, Library, ThumbState};
 use pam_core::open::open_path;
@@ -137,6 +139,10 @@ pub struct Workspace {
     thumbs_running: bool,
     thumbs_wanted: bool,
     view_mode: ViewMode,
+    /// Installed apps that open models, refreshed when the window activates.
+    apps: Arc<Vec<OpenerApp>>,
+    /// Id of the app Open / Enter / double-click use; `None` = system default.
+    opener: Option<String>,
     card_size: f32,
     card_slider: Entity<SliderState>,
     /// Columns in the last rendered grid; arrow up/down moves by this much.
@@ -227,6 +233,11 @@ impl Workspace {
                 }
             }),
         );
+        subs.push(cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.detect_apps(cx);
+            }
+        }));
         subs.push(cx.observe_window_appearance(window, |this, window, cx| {
             apply_system_theme(Some(window), cx);
             if this.selected.is_some() {
@@ -289,6 +300,8 @@ impl Workspace {
             view_mode: read_pref("view")
                 .map(|raw| ViewMode::parse(&raw))
                 .unwrap_or_default(),
+            apps: Arc::new(Vec::new()),
+            opener: open_with::read_opener(),
             card_size,
             card_slider,
             grid_cols: 1,
@@ -297,6 +310,7 @@ impl Workspace {
             asset_scroll: UniformListScrollHandle::new(),
             _subscriptions: subs,
         };
+        this.detect_apps(cx);
         this.reload(cx);
         this.reload_folders();
         this.start_watch_loop(cx);
@@ -445,18 +459,22 @@ impl Workspace {
 
     fn open_selected(&mut self, _cx: &mut Context<Self>) {
         if let Some(asset) = self.selected_asset() {
-            open_model(asset.root_path.clone(), asset.rel_path.clone());
+            self.open_target(asset).open();
         }
     }
 }
 
-/// Open a model with the system's default app, off the UI thread. A model
-/// inside a ZIP is extracted to the cache first and the copy is opened; the
-/// ZIP itself is left as it is.
-pub(super) fn open_model(root: PathBuf, rel: String) {
+/// Open a model with `app`, or the system's default app, off the UI thread.
+/// A model inside a ZIP is extracted to the cache first and the copy is
+/// opened; the ZIP itself is left as it is.
+pub(super) fn open_model(root: PathBuf, rel: String, app: Option<OpenerApp>) {
     std::thread::spawn(move || {
         let source = ModelSource::new(&root, &rel);
-        if let Err(err) = source.local_path().and_then(|path| open_path(&path)) {
+        let opened = source.local_path().and_then(|path| match &app {
+            Some(app) => app.open(&path),
+            None => open_path(&path),
+        });
+        if let Err(err) = opened {
             eprintln!("open {} failed: {err}", source.display_path().display());
         }
     });
