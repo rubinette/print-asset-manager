@@ -82,6 +82,10 @@ pub enum Key {
     ViewList,
     ThumbSize,
     RevealInFileManager,
+    OpenWith,
+    SystemDefaultApp,
+    DefaultApp,
+    NoAppsFound,
     CopyPath,
     RegenerateThumb,
     Name,
@@ -223,6 +227,14 @@ pub fn move_n_to_trash(n: usize) -> String {
     match current() {
         Language::Chinese => format!("將 {n} 個檔案移到垃圾桶…"),
         Language::English => format!("Move {n} Files to Trash…"),
+    }
+}
+
+/// The Open item when a default app is set, e.g. "用 Bambu Studio 打開".
+pub fn open_with_app(name: &str) -> String {
+    match current() {
+        Language::Chinese => format!("用 {name} 打開"),
+        Language::English => format!("Open with {name}"),
     }
 }
 
@@ -447,6 +459,14 @@ fn lookup(language: Language, key: Key) -> &'static str {
         (Language::English, Key::RevealInFileManager) if cfg!(target_os = "macos") => {
             "Show in Finder"
         }
+        (Language::Chinese, Key::OpenWith) => "打開方式",
+        (Language::English, Key::OpenWith) => "Open With",
+        (Language::Chinese, Key::SystemDefaultApp) => "系統預設程式",
+        (Language::English, Key::SystemDefaultApp) => "System Default",
+        (Language::Chinese, Key::DefaultApp) => "預設打開方式",
+        (Language::English, Key::DefaultApp) => "Default App",
+        (Language::Chinese, Key::NoAppsFound) => "找不到能打開這種格式的程式",
+        (Language::English, Key::NoAppsFound) => "No Apps Found for This Format",
         (Language::Chinese, Key::RevealInFileManager) => "在檔案管理員中顯示",
         (Language::English, Key::RevealInFileManager) => "Show in File Manager",
         (Language::Chinese, Key::CopyPath) => "複製路徑",
@@ -742,6 +762,10 @@ mod tests {
             Key::ViewList,
             Key::ThumbSize,
             Key::RevealInFileManager,
+            Key::OpenWith,
+            Key::SystemDefaultApp,
+            Key::DefaultApp,
+            Key::NoAppsFound,
             Key::CopyPath,
             Key::RegenerateThumb,
             Key::Name,

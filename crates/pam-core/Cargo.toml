@@ -10,6 +10,7 @@ description = "Catalog, mesh loaders, and library scanning for 列印素材庫"
 directories.workspace = true
 image.workspace = true
 notify.workspace = true
+plist = { version = "1", default-features = false }
 quick-xml = "0.37"
 rusqlite.workspace = true
 serde_json.workspace = true

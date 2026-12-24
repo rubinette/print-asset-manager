@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, Textarea};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable as _};
 use gpui_kit::{prelude::FluentBuilder as _, *};
@@ -18,6 +19,7 @@ use crate::i18n::{self, Key};
 use super::asset_view::favorite_icon;
 use super::format::{format_date, group_digits};
 use super::nearby::nearby_section;
+use super::open_with::open_with_items;
 use super::print_status::{status_buttons, status_date};
 use super::{reveal_model, Workspace};
 
@@ -275,14 +277,30 @@ fn asset_details(this: &Workspace, asset: &Asset, cx: &mut Context<Workspace>) -
         .child(
             h_flex()
                 .gap_2()
-                .child(
-                    Button::new("open")
-                        .primary()
+                .child({
+                    let target = this.open_target(asset);
+                    let workspace = cx.entity().downgrade();
+                    h_flex()
                         .flex_1()
-                        .icon(IconName::ExternalLink)
-                        .label(i18n::t(Key::Open))
-                        .on_click(cx.listener(|this, _, _, cx| this.open_selected(cx))),
-                )
+                        .gap_0p5()
+                        .child(
+                            Button::new("open")
+                                .primary()
+                                .flex_1()
+                                .icon(IconName::ExternalLink)
+                                .label(target.open_label())
+                                .on_click(cx.listener(|this, _, _, cx| this.open_selected(cx))),
+                        )
+                        .child(
+                            Button::new("open-with")
+                                .primary()
+                                .icon(Lucide::ChevronDown)
+                                .tooltip(i18n::t(Key::OpenWith))
+                                .dropdown_menu(move |menu, window, cx| {
+                                    open_with_items(menu, &target, workspace.clone(), window, cx)
+                                }),
+                        )
+                })
                 .child({
                     let (id, favorite) = (asset.id, asset.favorite);
                     Button::new("favorite")
