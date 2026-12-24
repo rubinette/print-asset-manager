@@ -50,8 +50,9 @@ fn archive_splits(rel: &str) -> impl Iterator<Item = (&str, &str)> {
     rel.match_indices('/').filter_map(move |(i, _)| {
         let component = rel[..i].rsplit('/').next().unwrap_or_default();
         let entry = &rel[i + 1..];
-        let is_zip =
-            component.len() > 4 && component[component.len() - 4..].eq_ignore_ascii_case(".zip");
+        // Bytes, not a `str` slice: the cut may fall inside a character.
+        let bytes = component.as_bytes();
+        let is_zip = bytes.len() > 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".zip");
         (is_zip && !entry.is_empty()).then(|| (&rel[..i], entry))
     })
 }
@@ -408,6 +409,11 @@ mod tests {
         assert_eq!(split_archive_path("a/thing.zip"), None);
         assert_eq!(split_archive_path("a/.zip/x.stl"), None);
         assert_eq!(split_archive_path("a/thing.zip/"), None);
+        assert_eq!(split_archive_path("中文/model.stl"), None);
+        assert_eq!(
+            split_archive_path("中文/下載.zip/檔案/模型.stl"),
+            Some(("中文/下載.zip", "檔案/模型.stl"))
+        );
     }
 
     #[test]
