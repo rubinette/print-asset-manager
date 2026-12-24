@@ -2,11 +2,13 @@
 //! searches, and tags.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable as _};
 use gpui_kit::{prelude::FluentBuilder as _, *};
+use pam_core::archive::is_archive;
 use pam_core::catalog::Library;
 
 use crate::i18n::{self, Key};
@@ -326,7 +328,10 @@ fn library_rows(this: &Workspace, lib: &Library, cx: &mut Context<Workspace>) ->
         let selected = selected_dir == Some(Some(path.as_str()));
         let item = nav_item(
             format!("nav-dir-{id}-{path}"),
-            if selected {
+            if is_archive(Path::new(&folder.name)) {
+                // A ZIP whose models are indexed in place.
+                Icon::new(Lucide::FolderArchive)
+            } else if selected {
                 IconName::FolderOpen.into()
             } else {
                 IconName::Folder.into()

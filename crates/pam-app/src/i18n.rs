@@ -159,6 +159,7 @@ pub enum Key {
     Favorites,
     AddToFavorites,
     RemoveFromFavorites,
+    TrashInArchive,
 }
 
 static PREF: RwLock<LanguagePref> = RwLock::new(LanguagePref::System);
@@ -608,6 +609,8 @@ fn lookup(language: Language, key: Key) -> &'static str {
         (Language::English, Key::AddToFavorites) => "Add to Favorites",
         (Language::Chinese, Key::RemoveFromFavorites) => "從我的最愛移除",
         (Language::English, Key::RemoveFromFavorites) => "Remove from Favorites",
+        (Language::Chinese, Key::TrashInArchive) => "壓縮檔裡的模型無法單獨移到垃圾桶，要刪除請移除整個壓縮檔。",
+        (Language::English, Key::TrashInArchive) => "Models inside a ZIP file can't be moved to the Trash on their own. Trash the ZIP file instead.",
     }
 }
 
@@ -816,6 +819,7 @@ mod tests {
             Key::Favorites,
             Key::AddToFavorites,
             Key::RemoveFromFavorites,
+            Key::TrashInArchive,
         ];
         for key in KEYS {
             assert!(

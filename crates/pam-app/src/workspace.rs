@@ -13,6 +13,7 @@ mod sidebar;
 mod toolbar;
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -20,6 +21,7 @@ use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Root, TitleBar};
 use gpui_kit::{prelude::FluentBuilder as _, Focusable as _, *};
+use pam_core::archive::ModelSource;
 use pam_core::catalog::{Asset, AssetQuery, AssetSort, Catalog, Library, ThumbState};
 use pam_core::open::open_path;
 use pam_core::watch::WatchHandle;
@@ -443,9 +445,26 @@ impl Workspace {
 
     fn open_selected(&mut self, _cx: &mut Context<Self>) {
         if let Some(asset) = self.selected_asset() {
-            let _ = open_path(&asset.abs_path());
+            open_model(asset.root_path.clone(), asset.rel_path.clone());
         }
     }
+}
+
+/// Open a model with the system's default app, off the UI thread. A model
+/// inside a ZIP is extracted to the cache first and the copy is opened; the
+/// ZIP itself is left as it is.
+pub(super) fn open_model(root: PathBuf, rel: String) {
+    std::thread::spawn(move || {
+        let source = ModelSource::new(&root, &rel);
+        if let Err(err) = source.local_path().and_then(|path| open_path(&path)) {
+            eprintln!("open {} failed: {err}", source.display_path().display());
+        }
+    });
+}
+
+/// Show a model in the file manager; for one inside a ZIP, the ZIP.
+pub(super) fn reveal_model(root: &Path, rel: &str, cx: &mut App) {
+    cx.reveal_path(ModelSource::new(root, rel).disk_path());
 }
 
 impl Render for Workspace {

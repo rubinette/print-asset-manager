@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use pam_core::catalog::Asset;
-use pam_core::load::load_mesh;
+use pam_core::load::load_mesh_from;
 use pam_core::mesh::Mesh;
 use pam_core::paths::thumb_path;
 use pam_preview::render_mesh;
@@ -99,7 +99,7 @@ impl Workspace {
                     if let Some(mesh) = cached {
                         return (draw(&mesh), None);
                     }
-                    match load_mesh(&asset.abs_path()) {
+                    match load_mesh_from(&asset.source()) {
                         Ok(mesh) => {
                             let entry = PreviewMesh::new(&asset, mesh);
                             let mesh = if dragging { &entry.lod } else { &entry.full };

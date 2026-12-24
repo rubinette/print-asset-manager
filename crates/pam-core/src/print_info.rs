@@ -10,6 +10,7 @@ use std::path::Path;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
+use crate::archive::ModelSource;
 use crate::error::Result;
 use crate::load::{attr_str, open_3mf, Package3mf};
 
@@ -44,7 +45,12 @@ impl PrintInfo {
 }
 
 pub fn read_3mf_print_info(path: &Path) -> Result<PrintInfo> {
-    let mut package = open_3mf(path)?;
+    read_3mf_print_info_from(&ModelSource::File(path.to_path_buf()))
+}
+
+/// [`read_3mf_print_info`] for a 3MF file or one inside a ZIP.
+pub fn read_3mf_print_info_from(source: &ModelSource) -> Result<PrintInfo> {
+    let mut package = open_3mf(source)?;
     let mut info = PrintInfo::default();
     if let Some(root) = package.root.clone() {
         if let Some(model) = read_entry(&mut package, &root, None) {

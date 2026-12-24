@@ -3,10 +3,10 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use pam_core::catalog::{Asset, Catalog, ThumbState};
-use pam_core::load::{extract_3mf_thumbnail, load_mesh};
+use pam_core::load::{extract_3mf_thumbnail_from, load_mesh_from};
 use pam_core::mesh::AssetFormat;
 use pam_core::paths::thumb_path;
-use pam_core::print_info::read_3mf_print_info;
+use pam_core::print_info::read_3mf_print_info_from;
 use pam_preview::{encode_png, render_thumbnail};
 
 pub const THUMB_CONCURRENCY: usize = 2;
@@ -54,7 +54,7 @@ pub fn process_thumb(catalog: &Catalog, asset: &Asset, fresh: &FreshHashes) {
     if !asset.root_path.is_dir() {
         return;
     }
-    let path = asset.abs_path();
+    let source = asset.source();
     let sha = match fresh
         .take(asset)
         .map_or_else(|| catalog.hash_asset(asset), Ok)
@@ -69,9 +69,9 @@ pub fn process_thumb(catalog: &Catalog, asset: &Asset, fresh: &FreshHashes) {
     let dest = thumb_path(&hex);
 
     if asset.format == AssetFormat::ThreeMf {
-        if let Ok(Some(png)) = extract_3mf_thumbnail(&path) {
+        if let Ok(Some(png)) = extract_3mf_thumbnail_from(&source) {
             if std::fs::write(&dest, &png).is_ok() {
-                if let Ok(mesh) = load_mesh(&path) {
+                if let Ok(mesh) = load_mesh_from(&source) {
                     let _ = catalog.set_mesh_meta(
                         asset.id,
                         &sha,
@@ -85,7 +85,7 @@ pub fn process_thumb(catalog: &Catalog, asset: &Asset, fresh: &FreshHashes) {
         }
     }
 
-    match load_mesh(&path) {
+    match load_mesh_from(&source) {
         Ok(mesh) => {
             let _ = catalog.set_mesh_meta(asset.id, &sha, mesh.triangle_count() as i64, &mesh.bbox);
             let img = render_thumbnail(&mesh, THUMB_SIZE);
@@ -178,7 +178,7 @@ fn read_print_info(catalog: &Catalog, read: &AtomicU32) {
             }
             // A file that isn't a readable 3MF has nothing to show; storing
             // the empty result keeps it from being read on every pass.
-            let info = read_3mf_print_info(&asset.abs_path()).unwrap_or_default();
+            let info = read_3mf_print_info_from(&asset.source()).unwrap_or_default();
             if catalog.set_print_info(asset, &info).is_ok() {
                 read.fetch_add(1, Ordering::Relaxed);
             }
@@ -350,5 +350,64 @@ mod tests {
             Some(&pam_core::hash::file_sha256(&path).unwrap()[..])
         );
         assert_eq!(rehashed.thumb_state, ThumbState::Failed);
+    }
+
+    #[test]
+    fn models_inside_a_zip_get_thumbnails_and_print_info() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let cube_3mf = dir.path().join("cube.3mf");
+        write_3mf_cube(&cube_3mf, true).unwrap();
+        // Unlike the other tests' cubes, so the thumbnail files differ too.
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&cube_3mf)
+            .unwrap();
+        let mut append = zip::ZipWriter::new_append(file).unwrap();
+        append
+            .start_file(
+                "Metadata/zip_test.txt",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        append.finish().unwrap();
+        let cube_stl = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/cube.stl");
+        let lib_dir = dir.path().join("lib");
+        fs::create_dir(&lib_dir).unwrap();
+        let mut zip = zip::ZipWriter::new(fs::File::create(lib_dir.join("thing.zip")).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        // A trailing line keeps the STL's hash, and so its thumbnail file,
+        // apart from the other tests'.
+        let mut stl = fs::read(cube_stl).unwrap();
+        stl.extend_from_slice(b"\n\n\n");
+        for (name, bytes) in [
+            ("files/cube.stl", stl),
+            ("files/cube.3mf", fs::read(&cube_3mf).unwrap()),
+        ] {
+            zip.start_file(name, opts).unwrap();
+            zip.write_all(&bytes).unwrap();
+        }
+        zip.finish().unwrap();
+
+        let catalog = Catalog::open_memory().unwrap();
+        let lib = catalog.add_library(&lib_dir).unwrap();
+        catalog.scan_library(&lib).unwrap();
+        drain(&catalog, &AtomicU32::new(0), &AtomicU32::new(0));
+        let assets = catalog.assets(&AssetQuery::default()).unwrap();
+        let states: Vec<_> = assets.iter().map(|a| (a.name(), a.thumb_state)).collect();
+        assert_eq!(
+            states,
+            [
+                ("cube.3mf", ThumbState::Embedded),
+                ("cube.stl", ThumbState::Ready)
+            ]
+        );
+        for asset in &assets {
+            assert!(thumb_path(&asset.sha256_hex().unwrap()).exists());
+            assert!(asset.triangle_count.unwrap() >= 12);
+            cleanup(asset);
+        }
+        assert_eq!(assets[0].print, Some(Default::default()));
     }
 }

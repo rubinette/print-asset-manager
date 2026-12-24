@@ -19,7 +19,7 @@ use super::asset_view::favorite_icon;
 use super::format::{format_date, group_digits};
 use super::nearby::nearby_section;
 use super::print_status::{status_buttons, status_date};
-use super::Workspace;
+use super::{reveal_model, Workspace};
 
 pub(super) const INSPECTOR_WIDTH: f32 = 440.0;
 
@@ -183,7 +183,7 @@ fn preview_pane(this: &Workspace, cx: &mut Context<Workspace>) -> impl IntoEleme
 
 fn asset_details(this: &Workspace, asset: &Asset, cx: &mut Context<Workspace>) -> impl IntoElement {
     let theme = cx.theme().clone();
-    let reveal = asset.abs_path();
+    let reveal = (asset.root_path.clone(), asset.rel_path.clone());
     let location = asset
         .abs_path()
         .parent()
@@ -306,7 +306,7 @@ fn asset_details(this: &Workspace, asset: &Asset, cx: &mut Context<Workspace>) -
                         .outline()
                         .icon(IconName::FolderOpen)
                         .tooltip(i18n::t(Key::RevealInFileManager))
-                        .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
+                        .on_click(move |_, _, cx| reveal_model(&reveal.0, &reveal.1, cx)),
                 )
                 .child({
                     let id = asset.id;

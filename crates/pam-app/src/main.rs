@@ -86,6 +86,8 @@ fn main() {
                 return;
             }
         };
+        // Copies of models opened from ZIPs, kept a while for the slicer.
+        std::thread::spawn(pam_core::archive::prune_extracted);
 
         cx.spawn(async move |cx| {
             let mut options = TitleBar::window_options();

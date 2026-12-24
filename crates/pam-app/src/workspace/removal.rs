@@ -21,13 +21,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let assets: Vec<Asset> = self
+        // A model inside a ZIP isn't a file of its own; only the ZIP could go.
+        let (in_archive, assets): (Vec<Asset>, Vec<Asset>) = self
             .assets
             .iter()
             .filter(|a| ids.contains(&a.id))
             .cloned()
-            .collect();
+            .partition(|a| a.source().is_archived());
         let (title, detail) = match assets.as_slice() {
+            [] if !in_archive.is_empty() => {
+                window.open_alert_dialog(cx, move |alert, _, _| {
+                    alert
+                        .title(i18n::t(Key::TrashFailed))
+                        .description(i18n::t(Key::TrashInArchive))
+                        .button_props(DialogButtonProps::default().ok_text(i18n::t(Key::Ok)))
+                });
+                return;
+            }
             [] => return,
             [one] => (i18n::trash_confirm(one.name()), i18n::t(Key::TrashDetail)),
             many => (

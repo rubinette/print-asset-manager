@@ -8,8 +8,10 @@ use crate::error::Result;
 use crate::paths::hex_sha256;
 
 pub fn file_sha256(path: &Path) -> Result<[u8; 32]> {
-    let file = File::open(path)?;
-    let mut reader = BufReader::new(file);
+    sha256_reader(BufReader::new(File::open(path)?))
+}
+
+pub fn sha256_reader(mut reader: impl Read) -> Result<[u8; 32]> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
