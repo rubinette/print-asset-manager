@@ -3,6 +3,7 @@
 //! `<thing>/files/*.stl` beside `<thing>/images/` and `<thing>/README.txt`,
 //! so a model in a `files` folder also gets what sits one level up.
 
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -96,38 +97,114 @@ fn named_after(model_stem: &str, other_stem: &str) -> bool {
     shorter >= 3 && (other_stem.starts_with(model_stem) || model_stem.starts_with(other_stem))
 }
 
-/// Files directly in `dir` (not hidden), sorted by name; empty if unreadable.
-fn files_in(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut files: Vec<PathBuf> = entries
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .map(|e| e.path())
-        .collect();
-    files.sort_by_key(|p| lower_name(p));
-    files
+/// Where sidecars are looked for: folders on disk, or the entries of a ZIP
+/// archive (see [`EntryTree`]).
+trait Listing {
+    /// Files directly in `dir` (not hidden), sorted by name; empty if unreadable.
+    fn files_in(&self, dir: &Path) -> Vec<PathBuf>;
+    /// `dir`'s subfolders that hold images, by name.
+    fn image_dirs_in(&self, dir: &Path) -> Vec<PathBuf>;
 }
 
-/// `dir`'s subfolders that hold images, by name.
-fn image_dirs_in(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut dirs: Vec<PathBuf> = entries
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .map(|e| e.path())
-        .filter(|p| IMAGE_DIRS.contains(&lower_name(p).as_str()))
-        .collect();
-    dirs.sort();
-    dirs
+struct Disk;
+
+impl Listing for Disk {
+    fn files_in(&self, dir: &Path) -> Vec<PathBuf> {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .map(|e| e.path())
+            .collect();
+        files.sort_by_key(|p| lower_name(p));
+        files
+    }
+
+    fn image_dirs_in(&self, dir: &Path) -> Vec<PathBuf> {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut dirs: Vec<PathBuf> = entries
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.path())
+            .filter(|p| IMAGE_DIRS.contains(&lower_name(p).as_str()))
+            .collect();
+        dirs.sort();
+        dirs
+    }
+}
+
+/// The files of a ZIP archive as a folder tree, by `/`-separated entry name.
+/// The archive's top level is the empty path.
+#[derive(Default)]
+pub(crate) struct EntryTree {
+    files: HashMap<PathBuf, Vec<PathBuf>>,
+    dirs: HashMap<PathBuf, BTreeSet<PathBuf>>,
+}
+
+impl EntryTree {
+    pub(crate) fn new<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut tree = Self::default();
+        for name in names {
+            let path = PathBuf::from(name);
+            let Some(parent) = path.parent().map(Path::to_path_buf) else {
+                continue;
+            };
+            let mut dir = parent.clone();
+            while let Some(up) = dir.parent() {
+                tree.dirs
+                    .entry(up.to_path_buf())
+                    .or_default()
+                    .insert(dir.clone());
+                dir = up.to_path_buf();
+            }
+            tree.files.entry(parent).or_default().push(path);
+        }
+        for files in tree.files.values_mut() {
+            files.sort_by_key(|p| lower_name(p));
+        }
+        tree
+    }
+}
+
+impl Listing for EntryTree {
+    fn files_in(&self, dir: &Path) -> Vec<PathBuf> {
+        self.files.get(dir).cloned().unwrap_or_default()
+    }
+
+    fn image_dirs_in(&self, dir: &Path) -> Vec<PathBuf> {
+        self.dirs
+            .get(dir)
+            .into_iter()
+            .flatten()
+            .filter(|p| IMAGE_DIRS.contains(&lower_name(p).as_str()))
+            .cloned()
+            .collect()
+    }
 }
 
 /// Images and documents that belong with `model`. Reads a few directories;
 /// call it off the UI thread.
 pub fn find_sidecars(model: &Path) -> Sidecars {
+    find_in(&Disk, model, false)
+}
+
+/// Only the files named after `model` among those [`find_sidecars`] looks
+/// at; for a ZIP in a folder of unrelated downloads.
+pub(crate) fn find_named_sidecars(model: &Path) -> Sidecars {
+    find_in(&Disk, model, true)
+}
+
+/// [`find_sidecars`] among the entries of an archive, for the model entry
+/// `model`; the paths returned are entry names.
+pub(crate) fn find_sidecars_in(tree: &EntryTree, model: &Path) -> Sidecars {
+    find_in(tree, model, false)
+}
+
+fn find_in(listing: &impl Listing, model: &Path, only_named: bool) -> Sidecars {
     let Some(dir) = model.parent() else {
         return Sidecars::default();
     };
@@ -147,28 +224,28 @@ pub fn find_sidecars(model: &Path) -> Sidecars {
         }
     };
 
-    let files = files_in(dir);
+    let files = listing.files_in(dir);
     let models = files
         .iter()
         .filter(|p| AssetFormat::from_path(p).is_some())
         .count();
-    let shared = models > SHARED_FOLDER_MODELS;
+    let shared = only_named || models > SHARED_FOLDER_MODELS;
     for file in files {
         add(file, shared, false);
     }
-    for sub in image_dirs_in(dir) {
-        for file in files_in(&sub) {
+    for sub in listing.image_dirs_in(dir) {
+        for file in listing.files_in(&sub) {
             add(file, shared, true);
         }
     }
     let in_model_dir = MODEL_DIRS.contains(&lower_name(dir).as_str());
     if let Some(thing) = dir.parent().filter(|_| in_model_dir) {
-        for file in files_in(thing) {
-            add(file, false, false);
+        for file in listing.files_in(thing) {
+            add(file, only_named, false);
         }
-        for sub in image_dirs_in(thing) {
-            for file in files_in(&sub) {
-                add(file, false, true);
+        for sub in listing.image_dirs_in(thing) {
+            for file in listing.files_in(&sub) {
+                add(file, only_named, true);
             }
         }
     }

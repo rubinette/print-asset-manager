@@ -44,6 +44,11 @@ pub fn thumb_path(sha256_hex: &str) -> PathBuf {
     thumbs_dir().join(format!("{sha256_hex}.png"))
 }
 
+/// Models and sidecars copied out of ZIP archives (see `archive.rs`).
+pub fn extracted_dir() -> PathBuf {
+    cache_dir().join("extracted")
+}
+
 pub fn preview_frame_path() -> PathBuf {
     cache_dir().join("preview.png")
 }

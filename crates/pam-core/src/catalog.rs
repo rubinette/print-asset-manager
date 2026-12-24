@@ -6,8 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{params, Connection, OptionalExtension};
 use walkdir::WalkDir;
 
+use crate::archive::{self, split_archive_path, ModelSource};
 use crate::error::{Error, Result};
-use crate::hash::file_sha256;
 use crate::mesh::{AssetFormat, BBox};
 use crate::print_info::{PrintInfo, PRINT_INFO_VERSION};
 
@@ -265,8 +265,16 @@ pub struct Asset {
 }
 
 impl Asset {
+    /// Where the asset is shown to be: for a model inside a ZIP, the ZIP's
+    /// path followed by the entry name, which is not a file on disk. Read
+    /// the model through [`Self::source`].
     pub fn abs_path(&self) -> PathBuf {
         self.root_path.join(&self.rel_path)
+    }
+
+    /// Where the model's bytes come from: its file, or an entry of a ZIP.
+    pub fn source(&self) -> ModelSource {
+        ModelSource::new(&self.root_path, &self.rel_path)
     }
 
     pub fn name(&self) -> &str {
@@ -285,8 +293,7 @@ impl Asset {
     /// Whether the file on disk still has the size and mtime this row was
     /// read with, the same test a scan uses to skip unchanged files.
     pub fn unchanged_on_disk(&self) -> bool {
-        std::fs::metadata(self.abs_path())
-            .is_ok_and(|meta| meta.len() == self.size_bytes && mtime_ns(&meta) == self.mtime_ns)
+        self.source().stat() == Some((self.size_bytes, self.mtime_ns))
     }
 }
 
@@ -575,6 +582,7 @@ impl Catalog {
         let files = collect_mesh_files(&library.root_path);
         let total = files.len() as u32;
         on_progress(0, total);
+        let mut archived = self.archived_entries(library.id)?;
 
         let mut seen = HashSet::new();
         let mut added = Vec::new();
@@ -588,11 +596,31 @@ impl Catalog {
                     Ok(r) => r.to_string_lossy().replace('\\', "/"),
                     Err(_) => continue,
                 };
+                let Ok(meta) = std::fs::metadata(path) else {
+                    stats.skipped += 1;
+                    continue;
+                };
+                let mtime = mtime_ns(&meta);
+                let Some(format) = format else {
+                    // A ZIP: index the models in it. Reading its directory
+                    // again is skipped while its mtime is the one indexed.
+                    let models = match archived.remove(&rel) {
+                        Some(known) if known.iter().all(|(.., m)| *m == mtime) => known,
+                        _ => archive::list_models(path)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|m| (m.entry, m.format, m.size as i64, mtime))
+                            .collect(),
+                    };
+                    for (entry, format, size, mtime) in models {
+                        let rel = format!("{rel}/{entry}");
+                        seen.insert(rel.clone());
+                        entries.push((rel, format, size, mtime));
+                    }
+                    continue;
+                };
                 seen.insert(rel.clone());
-                match std::fs::metadata(path) {
-                    Ok(meta) => entries.push((rel, *format, meta.len() as i64, mtime_ns(&meta))),
-                    Err(_) => stats.skipped += 1,
-                }
+                entries.push((rel, *format, meta.len() as i64, mtime));
             }
             {
                 let mut conn = self.conn.lock().unwrap();
@@ -641,7 +669,9 @@ impl Catalog {
         };
         // Hashing reads files, so match moves before taking the lock.
         let moves = plan_moves(&gone, &added, |file| {
-            file_sha256(&library.root_path.join(&file.rel)).ok()
+            ModelSource::new(&library.root_path, &file.rel)
+                .sha256()
+                .ok()
         });
 
         let mut conn = self.conn.lock().unwrap();
@@ -664,6 +694,36 @@ impl Catalog {
         reattach_to_indexed_copy(&tx, &stashed)?;
         tx.commit()?;
         Ok(stats)
+    }
+
+    /// Indexed models inside ZIPs of a library, by the ZIP's relative path:
+    /// (entry, format, size, mtime) each.
+    fn archived_entries(&self, library_id: i64) -> Result<HashMap<String, Vec<ArchivedRow>>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT rel_path, format, size_bytes, mtime_ns FROM assets
+             WHERE library_id = ?1 AND rel_path LIKE '%.zip/%'",
+        )?;
+        let rows = stmt.query_map(params![library_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })?;
+        let mut out: HashMap<String, Vec<ArchivedRow>> = HashMap::new();
+        for (rel, format, size, mtime) in rows.flatten() {
+            let (Some((zip, entry)), Some(format)) =
+                (split_archive_path(&rel), AssetFormat::parse(&format))
+            else {
+                continue;
+            };
+            out.entry(zip.to_string())
+                .or_default()
+                .push((entry.to_string(), format, size, mtime));
+        }
+        Ok(out)
     }
 
     pub fn assets(&self, query: &AssetQuery) -> Result<Vec<Asset>> {
@@ -937,7 +997,7 @@ impl Catalog {
     /// A file that left the index with tags (moved out of another library)
     /// gets them back here, if this asset has none of its own yet.
     pub fn hash_asset(&self, asset: &Asset) -> Result<Vec<u8>> {
-        let sha = file_sha256(&asset.abs_path())?;
+        let sha = asset.source().sha256()?;
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let stored = tx.execute(
@@ -1693,7 +1753,11 @@ fn reattach_user_data(conn: &Connection, id: i64, sha: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn collect_mesh_files(root: &Path) -> Vec<(PathBuf, AssetFormat)> {
+/// An indexed model in a ZIP: entry name, format, size, mtime.
+type ArchivedRow = (String, AssetFormat, i64, i64);
+
+/// Model files under `root`, and ZIPs (with no format) that may hold some.
+fn collect_mesh_files(root: &Path) -> Vec<(PathBuf, Option<AssetFormat>)> {
     WalkDir::new(root)
         .follow_links(true)
         .into_iter()
@@ -1706,8 +1770,10 @@ fn collect_mesh_files(root: &Path) -> Vec<(PathBuf, AssetFormat)> {
                 return None;
             }
             let path = entry.path().to_path_buf();
-            let format = AssetFormat::from_path(&path)?;
-            Some((path, format))
+            match AssetFormat::from_path(&path) {
+                Some(format) => Some((path, Some(format))),
+                None => archive::is_archive(&path).then_some((path, None)),
+            }
         })
         .collect()
 }
@@ -3399,5 +3465,110 @@ mod tests {
         paths.sort();
         assert_eq!(paths, ["a.stl", "sub/b.stl"]);
         assert!(cat.rel_paths(lib.id + 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn models_inside_zips_are_indexed_rescanned_and_moved() {
+        use crate::archive::write_test_zip;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let stl = b"solid a\nendsolid a\n";
+        fs::create_dir(root.join("dl")).unwrap();
+        write_test_zip(
+            &root.join("dl/Benchy.zip"),
+            &[
+                ("files/benchy.stl", stl),
+                ("files/hull.obj", b"v 0 0 0\n"),
+                ("images/photo.jpg", b"jpg"),
+                ("__MACOSX/files/._benchy.stl", b"x"),
+            ],
+        );
+        write_test_zip(&root.join("photos.zip"), &[("a.jpg", b"jpg")]);
+        fs::write(root.join("loose.stl"), stl).unwrap();
+        let cat = Catalog::open_memory().unwrap();
+        let lib = cat.add_library(root).unwrap();
+        let stats = cat.scan_library(&lib).unwrap();
+        assert_eq!(stats.added, 3);
+        let all = || rel_paths_of(&cat, AssetQuery::default());
+        assert_eq!(
+            all(),
+            [
+                "dl/Benchy.zip/files/benchy.stl",
+                "dl/Benchy.zip/files/hull.obj",
+                "loose.stl"
+            ]
+        );
+        let benchy = cat
+            .assets(&AssetQuery::default())
+            .unwrap()
+            .into_iter()
+            .find(|a| a.name() == "benchy.stl")
+            .unwrap();
+        assert_eq!(benchy.size_bytes, stl.len() as u64);
+        assert!(benchy.source().is_archived());
+        assert!(benchy.unchanged_on_disk());
+        let loose = cat
+            .assets(&AssetQuery::default())
+            .unwrap()
+            .into_iter()
+            .find(|a| a.name() == "loose.stl")
+            .unwrap();
+        // Same bytes, same hash: the duplicates view pairs them.
+        assert_eq!(
+            cat.hash_asset(&benchy).unwrap(),
+            cat.hash_asset(&loose).unwrap()
+        );
+        cat.set_tags(benchy.id, &["boat".into()]).unwrap();
+
+        // The ZIP is a folder; its name is searchable.
+        let in_dir = |d: &str| {
+            rel_paths_of(
+                &cat,
+                AssetQuery {
+                    library_id: Some(lib.id),
+                    dir: Some(d.into()),
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(in_dir("dl/Benchy.zip").len(), 2);
+        let search = |q: &str| {
+            rel_paths_of(
+                &cat,
+                AssetQuery {
+                    search: Some(q.into()),
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(search("Benchy.zip").len(), 2);
+
+        let stats = cat.scan_library(&lib).unwrap();
+        assert_eq!(
+            (stats.added, stats.updated, stats.removed, stats.skipped),
+            (0, 0, 0, 3)
+        );
+
+        // Moving the ZIP keeps the rows, tags included.
+        fs::rename(root.join("dl/Benchy.zip"), root.join("Benchy.zip")).unwrap();
+        let stats = cat.scan_library(&lib).unwrap();
+        assert_eq!((stats.moved, stats.added, stats.removed), (2, 0, 0));
+        assert_eq!(tags_of(&cat, "Benchy.zip/files/benchy.stl"), ["boat"]);
+
+        // A changed ZIP is read again: one model gone, one changed.
+        write_test_zip(
+            &root.join("Benchy.zip"),
+            &[("files/benchy.stl", b"solid b\nendsolid b\n")],
+        );
+        set_mtime(&root.join("Benchy.zip"), 1_000_000);
+        let stats = cat.scan_library(&lib).unwrap();
+        assert_eq!((stats.updated, stats.removed), (1, 1));
+        assert_eq!(all(), ["Benchy.zip/files/benchy.stl", "loose.stl"]);
+
+        fs::remove_file(root.join("Benchy.zip")).unwrap();
+        let stats = cat.scan_library(&lib).unwrap();
+        assert_eq!(stats.removed, 1);
+        assert_eq!(all(), ["loose.stl"]);
+        assert_eq!(fts_rows(&cat), 1);
     }
 }

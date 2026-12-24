@@ -7,25 +7,35 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 use zip::ZipArchive;
 
+use crate::archive::{ModelSource, ReadSeek};
 use crate::error::{Error, Result};
 use crate::mesh::{AssetFormat, Mesh};
 
 pub fn load_mesh(path: &Path) -> Result<Mesh> {
-    let format = AssetFormat::from_path(path)
+    load_mesh_from(&ModelSource::File(path.to_path_buf()))
+}
+
+/// Load a model file or a model inside a ZIP.
+pub fn load_mesh_from(source: &ModelSource) -> Result<Mesh> {
+    let path = source.display_path();
+    let format = source
+        .format()
         .ok_or_else(|| Error::UnsupportedFormat(path.display().to_string()))?;
+    let reader = source.reader()?;
     let mesh = match format {
-        AssetFormat::Stl => load_stl(path)?,
-        AssetFormat::Obj => load_obj(path)?,
-        AssetFormat::ThreeMf => load_3mf(path)?,
+        AssetFormat::Stl => load_stl(reader, &path)?,
+        AssetFormat::Obj => load_obj(reader, &path)?,
+        AssetFormat::ThreeMf => load_3mf(reader, &path)?,
     };
     if mesh.is_empty() {
-        return Err(Error::EmptyMesh(path.to_path_buf()));
+        return Err(Error::EmptyMesh(path));
     }
     Ok(mesh)
 }
 
-fn load_stl(path: &Path) -> Result<Mesh> {
-    let bytes = std::fs::read(path)?;
+fn load_stl(mut reader: Box<dyn ReadSeek>, path: &Path) -> Result<Mesh> {
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes)?;
     if let Some(mesh) = parse_binary_stl(&bytes) {
         return Ok(mesh);
     }
@@ -78,14 +88,16 @@ fn parse_binary_stl(bytes: &[u8]) -> Option<Mesh> {
     Some(Mesh::from_triangles(&tris))
 }
 
-fn load_obj(path: &Path) -> Result<Mesh> {
-    let (models, _mats) = tobj::load_obj(
-        path,
+fn load_obj(reader: Box<dyn ReadSeek>, path: &Path) -> Result<Mesh> {
+    // Materials only color the model, which the preview doesn't use.
+    let (models, _mats) = tobj::load_obj_buf(
+        &mut BufReader::new(reader),
         &tobj::LoadOptions {
             triangulate: true,
             single_index: true,
             ..Default::default()
         },
+        |_| Err(tobj::LoadError::OpenFileFailed),
     )
     .map_err(|e| Error::Parse {
         path: path.to_path_buf(),
@@ -118,9 +130,8 @@ fn load_obj(path: &Path) -> Result<Mesh> {
     })
 }
 
-fn load_3mf(path: &Path) -> Result<Mesh> {
-    let file = File::open(path)?;
-    let mut pkg = Package::new(ZipArchive::new(BufReader::new(file))?)?;
+fn load_3mf(reader: Box<dyn ReadSeek>, path: &Path) -> Result<Mesh> {
+    let mut pkg = Package::new(ZipArchive::new(reader)?)?;
     let root = pkg.root_part().ok_or_else(|| Error::Parse {
         path: path.to_path_buf(),
         message: "no 3MF model part found".into(),
@@ -479,13 +490,13 @@ fn parse_model_part(src: impl std::io::BufRead) -> std::result::Result<ModelPart
 /// A 3MF package's zip entries by normalized name (see
 /// [`normalize_part_name`]), and the name of its root model part.
 pub(crate) struct Package3mf {
-    pub archive: ZipArchive<BufReader<File>>,
+    pub archive: ZipArchive<Box<dyn ReadSeek>>,
     pub entries: HashMap<String, usize>,
     pub root: Option<String>,
 }
 
-pub(crate) fn open_3mf(path: &Path) -> Result<Package3mf> {
-    let archive = ZipArchive::new(BufReader::new(File::open(path)?))?;
+pub(crate) fn open_3mf(source: &ModelSource) -> Result<Package3mf> {
+    let archive = ZipArchive::new(source.reader()?)?;
     let mut package = Package::new(archive)?;
     let root = package.root_part();
     Ok(Package3mf {
@@ -497,8 +508,12 @@ pub(crate) fn open_3mf(path: &Path) -> Result<Package3mf> {
 
 /// Pull the best embedded PNG thumbnail out of a 3MF package, if any.
 pub fn extract_3mf_thumbnail(path: &Path) -> Result<Option<Vec<u8>>> {
-    let file = File::open(path)?;
-    let mut archive = ZipArchive::new(BufReader::new(file))?;
+    extract_3mf_thumbnail_from(&ModelSource::File(path.to_path_buf()))
+}
+
+/// [`extract_3mf_thumbnail`] for a 3MF file or one inside a ZIP.
+pub fn extract_3mf_thumbnail_from(source: &ModelSource) -> Result<Option<Vec<u8>>> {
+    let mut archive = ZipArchive::new(source.reader()?)?;
     // Rank by name and declared size first so only the winner is decompressed.
     let mut candidates = Vec::new();
     for i in 0..archive.len() {

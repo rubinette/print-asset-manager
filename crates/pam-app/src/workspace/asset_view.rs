@@ -12,7 +12,6 @@ use gpui_kit::component::slider::SliderState;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable as _};
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use pam_core::catalog::{Asset, AssetSort, PrintStatus, ThumbState};
-use pam_core::open::open_path;
 use pam_core::paths::thumb_path;
 
 use crate::i18n::{self, Key};
@@ -24,7 +23,7 @@ use super::print_status::{status_badge, status_icon, status_key};
 use super::selection::Step;
 use super::sidebar::SIDEBAR_WIDTH;
 use super::toolbar::sort_is_ascending;
-use super::{Workspace, ASSET_VIEW_CONTEXT};
+use super::{open_model, reveal_model, Workspace, ASSET_VIEW_CONTEXT};
 
 /// Horizontal padding of the grid on each side, and the gap between cards.
 const GRID_PADDING: f32 = 12.0;
@@ -215,7 +214,7 @@ fn asset_interactions(
     workspace: WeakEntity<Workspace>,
 ) -> impl IntoElement {
     let id = asset.id;
-    let path = asset.abs_path();
+    let model = (asset.root_path.clone(), asset.rel_path.clone());
     let on_right = workspace.clone();
     let on_click = workspace.clone();
     el.on_mouse_down(MouseButton::Right, move |_, window, cx| {
@@ -256,7 +255,7 @@ fn asset_interactions(
             menu,
             targets,
             all_favorite,
-            path.clone(),
+            model.clone(),
             workspace.clone(),
             window,
             cx,
@@ -271,12 +270,13 @@ fn asset_menu(
     menu: PopupMenu,
     targets: Vec<i64>,
     all_favorite: bool,
-    path: std::path::PathBuf,
+    (root, rel): (std::path::PathBuf, String),
     workspace: WeakEntity<Workspace>,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let (open, reveal, copy) = (path.clone(), path.clone(), path);
+    let copy = root.join(&rel);
+    let (open, reveal) = ((root.clone(), rel.clone()), (root, rel));
     let many = targets.len() > 1;
     let trash_label = if many {
         i18n::move_n_to_trash(targets.len())
@@ -290,14 +290,12 @@ fn asset_menu(
     menu.item(
         PopupMenuItem::new(i18n::t(Key::Open))
             .icon(IconName::ExternalLink)
-            .on_click(move |_, _, _| {
-                let _ = open_path(&open);
-            }),
+            .on_click(move |_, _, _| open_model(open.0.clone(), open.1.clone())),
     )
     .item(
         PopupMenuItem::new(i18n::t(Key::RevealInFileManager))
             .icon(IconName::FolderOpen)
-            .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
+            .on_click(move |_, _, cx| reveal_model(&reveal.0, &reveal.1, cx)),
     )
     .item(
         PopupMenuItem::new(i18n::t(Key::CopyPath))

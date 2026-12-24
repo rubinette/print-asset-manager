@@ -1,3 +1,4 @@
+pub mod archive;
 pub mod catalog;
 pub mod error;
 pub mod hash;
@@ -9,6 +10,7 @@ pub mod print_info;
 pub mod sidecar;
 pub mod watch;
 
+pub use archive::ModelSource;
 pub use catalog::{
     Asset, AssetQuery, AssetSort, Catalog, Library, PrintStatus, ScanStats, StatusFilter,
     ThumbState,

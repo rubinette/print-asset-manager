@@ -8,8 +8,9 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable as _};
 use gpui_kit::{prelude::FluentBuilder as _, *};
+use pam_core::archive::ModelSource;
 use pam_core::open_path;
-use pam_core::sidecar::{find_sidecars, read_text_preview};
+use pam_core::sidecar::read_text_preview;
 
 use crate::i18n::{self, Key};
 
@@ -78,13 +79,18 @@ impl Workspace {
             generation,
             ..Default::default()
         };
-        let Some(model) = self.selected_asset().map(|a| a.abs_path()) else {
+        let Some((root, rel)) = self
+            .selected_asset()
+            .map(|a| (a.root_path.clone(), a.rel_path.clone()))
+        else {
             return;
         };
         cx.spawn(async move |this, cx| {
             let (found, readme) = cx
                 .background_spawn(async move {
-                    let found = find_sidecars(&model);
+                    // A model inside a ZIP gets the images and documents
+                    // in the ZIP, extracted to the cache.
+                    let found = ModelSource::new(&root, &rel).sidecars();
                     let readme = found
                         .readme
                         .as_deref()
